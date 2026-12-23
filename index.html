@@ -80,10 +80,26 @@
   const loadSeen = () => { try { return JSON.parse(localStorage.getItem('ko-subs-seen') || '{}'); } catch { return {}; } };
   const seen = loadSeen();
   const finished = (p) => p && p.d && p.t / p.d > 0.9;
+  const resumeAt = (id) => (finished(seen[id]) ? 0 : seen[id]?.t || 0); // 보다 만 영상은 본 위치부터 (다 본 영상은 처음부터)
   function saveSeen(t, d) {
     if (!videoId || !(t > 0)) return;
+    Object.assign(seen, loadSeen()); // 다른 탭이 그사이 저장한 기록을 지우지 않게, 저장 직전에 최신 기록을 다시 읽음
     seen[videoId] = { t: Math.floor(t), d: Math.floor(d || seen[videoId]?.d || 0) };
     try { localStorage.setItem('ko-subs-seen', JSON.stringify(seen)); } catch {}
+    const a = document.querySelector(`#items a[data-id="${videoId}"]`);
+    if (a) paintSeen(a, videoId); // 목록에 보이는 표시도 바로 갱신
+  }
+  // 목록 한 줄에 본 만큼 표시: 빨간 막대 + 꼬리표
+  function paintSeen(a, id) {
+    const box = a.querySelector('.thumb'), p = seen[id];
+    box.querySelectorAll('i, em').forEach((el) => el.remove());
+    a.classList.toggle('seen', !!finished(p));
+    if (!p?.d) return;
+    const bar = document.createElement('i');
+    bar.style.width = Math.min(100, (p.t / p.d) * 100) + '%';
+    const tag = document.createElement('em');
+    tag.textContent = finished(p) ? '✓ 다 봄' : `${mmss(p.t)}까지 봄`;
+    box.append(bar, tag);
   }
   // 자막 모드(연령 제한 등 퍼가기 불가 영상): 영상 대신 페이지 자체 시계로 자막을 넘김
   let textMode = false, clockBase = 0, clockAt = null, rendered = 0;
@@ -93,7 +109,7 @@
 
   function enterTextMode() {
     textMode = true;
-    clockBase = 0; clockAt = null; rendered = 0;
+    clockBase = resumeAt(videoId); clockAt = null; rendered = 0;
     $('tPlay').textContent = '▶';
     $('playerBox').hidden = true;
     $('textMode').hidden = false;
@@ -129,14 +145,16 @@
     $('src').textContent = '';
     history.replaceState(null, '', '?v=' + id + location.hash); // # 유지: 홈 화면 아이콘에도 비밀키가 남게
     const go = () => {
-      if (player) player.loadVideoById({ videoId: id, startSeconds: finished(seen[id]) ? 0 : seen[id]?.t || 0 });
+      if (player) player.loadVideoById({ videoId: id, startSeconds: resumeAt(id) });
       else player = new YT.Player('yt', {
         videoId: id,
-        // 보다 만 영상은 본 위치부터 (다 본 영상은 처음부터)
-        playerVars: { playsinline: 1, cc_load_policy: 0, fs: 0, start: finished(seen[id]) ? 0 : seen[id]?.t || 0 }, // 유튜브 전체화면 버튼 대신 우리 버튼 사용
+        playerVars: { playsinline: 1, cc_load_policy: 0, fs: 0, start: resumeAt(id) }, // 유튜브 전체화면 버튼 대신 우리 버튼 사용
         events: {
           onError: (e) => [100, 101, 150].includes(e.data) && enterTextMode(), // 101·150 = 퍼가기 불가(연령 제한 등)
-          onStateChange: (e) => e.data === 1 && player.unloadModule?.('captions'), // 유튜브 영어 자막은 끔 (한국어와 겹침)
+          onStateChange: (e) => {
+            if (e.data === 1) player.unloadModule?.('captions'); // 유튜브 영어 자막은 끔 (한국어와 겹침)
+            if (e.data === 0) saveSeen(player.getDuration(), player.getDuration()); // 끝나면 바로 '다 봄'으로 기록 (5초 간격 저장은 마지막 몇 초를 놓침)
+          },
         },
       });
     };
@@ -265,27 +283,20 @@
       $('items').replaceChildren(...items.map((it) => {
         const a = document.createElement('a');
         a.href = '?v=' + it.id + location.hash;
+        a.dataset.id = it.id;
         const box = document.createElement('div');
         box.className = 'thumb';
         const img = document.createElement('img');
         img.src = `https://i.ytimg.com/vi/${it.id}/mqdefault.jpg`;
         img.loading = 'lazy';
         box.append(img);
-        const p = seen[it.id];
-        if (p?.d) {
-          const bar = document.createElement('i'); // 빨간 막대 = 본 만큼
-          bar.style.width = Math.min(100, (p.t / p.d) * 100) + '%';
-          const tag = document.createElement('em');
-          tag.textContent = finished(p) ? '✓ 다 봄' : `${mmss(p.t)}까지 봄`;
-          box.append(bar, tag);
-          if (finished(p)) a.classList.add('seen');
-        }
         const t = document.createElement('span');
         t.textContent = it.title;
         const sm = document.createElement('small');
         sm.textContent = `${it.channel} · ${it.added}`;
         t.append(sm);
         a.append(box, t);
+        paintSeen(a, it.id);
         return a;
       }));
       $('list').hidden = !items.length;
